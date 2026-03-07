@@ -1,11 +1,5 @@
+from django.conf import settings
 from django.db import models
-
-
-class User(models.Model):
-    username = models.CharField(max_length=200)
-    password = models.CharField(max_length=200)
-    first_name = models.CharField(max_length=200)
-    last_name = models.CharField(max_length=200)
 
 
 class Team(models.Model):
@@ -28,7 +22,7 @@ class TeamPersonaDetail(models.Model):
 
 
 class UserPersonaMap(models.Model):
-    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     persona = models.ForeignKey(TeamPersonaDetail, on_delete=models.CASCADE)
 
 

@@ -1,36 +1,81 @@
-from datetime import timezone
-from django.http import HttpResponse, JsonResponse
-from django.shortcuts import render
-from .models import Game, Team, UserPersonaMap, TeamPersonaDetail
-from django.http import JsonResponse
-from rest_framework.decorators import api_view
+from django.contrib.auth import authenticate
+from django.contrib.auth.models import User
+from rest_framework.authtoken.models import Token
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework import status
-from .serializers import GameSerializer, PlayerSerializer, TeamSerializer
 from django.db import connection, reset_queries
 from django.db.models import Prefetch, Q
 from django.utils.timezone import now
-from rest_framework.decorators import api_view
-from django.shortcuts import render
 
-#Api approach: I will need to fetch the row from games table with the given game detail id, but I will also need to 
-# fetch all the rows in game_player_data table with the same game detail id. The API will be triggering from the page of your 
+from .models import Game, Team, UserPersonaMap, TeamPersonaDetail
+from .serializers import (
+    GameSerializer, PlayerSerializer, TeamSerializer,
+    RegisterSerializer, LoginSerializer,
+)
+
+
+# ──────────────────────────────────────────────
+# Auth endpoints
+# ──────────────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def register_view(request):
+    serializer = RegisterSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    user = serializer.save()
+    token = Token.objects.create(user=user)
+    return Response(
+        {"token": token.key, "user_id": user.id, "username": user.username},
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def login_view(request):
+    serializer = LoginSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    user = authenticate(
+        username=serializer.validated_data['username'],
+        password=serializer.validated_data['password'],
+    )
+    if user is None:
+        return Response(
+            {"error": "Invalid username or password."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    token, _ = Token.objects.get_or_create(user=user)
+    return Response(
+        {"token": token.key, "user_id": user.id, "username": user.username},
+        status=status.HTTP_200_OK,
+    )
+
+
+@api_view(['POST'])
+def logout_view(request):
+    request.user.auth_token.delete()
+    return Response({"detail": "Logged out."}, status=status.HTTP_200_OK)
+
+
+# ──────────────────────────────────────────────
+# Team page view
+# ──────────────────────────────────────────────
+
+#Api approach: I will need to fetch the row from games table with the given game detail id, but I will also need to
+# fetch all the rows in game_player_data table with the same game detail id. The API will be triggering from the page of your
 # team view where the user will have the game id on hand b/c the page is viewing a list of games
 
-#Change the name of this to be gameDetail or something like that
-def index(request, game_detail_id):
-    response = "You're looking at the results of game detail %s."
-    return HttpResponse(response % game_detail_id)
-
-
 '''
-Team Page View 
+Team Page View
 
 Need to fetch
  upcoming games - games table fetch all with either a home team id or away team id matching the team id and where game_scheduled_start_datetime is in the future
  past games - games table fetch all with either a home team id or away team id matching the team id and where game_scheduled_start_datetime is in the past
  all players on team and their jersey numbers and positions - team_persona_detail table fetch all with team id matching the team id
- 
+
 '''
 
 @api_view(['GET'])
@@ -74,16 +119,21 @@ def team_page_view(request, team_id):
     return Response(data)
 
 
+# ──────────────────────────────────────────────
+# Dashboard API View - All Versions
+# ──────────────────────────────────────────────
+
 '''
 Dashboard API View - All Versions
 '''
 
 @api_view(['GET'])
-def dashboard_api_view(request, user_id):
+def dashboard_api_view(request):
     try:
         # Efficiently fetch teams via joins in a single query
+        # Now uses the authenticated user from the token instead of a URL parameter
         teams = Team.objects.filter(
-            teampersonadetail__userpersonamap__user_id=user_id
+            teampersonadetail__userpersonamap__user=request.user
         ).distinct()
 
         serializer = TeamSerializer(teams, many=True)
@@ -93,12 +143,12 @@ def dashboard_api_view(request, user_id):
         return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 @api_view(['GET'])
-def dashboard_api_view_print_db_queries(request, user_id):
+def dashboard_api_view_print_db_queries(request):
     reset_queries()
-    
+
     try:
         teams = Team.objects.filter(
-            teampersonadetail__userpersonamap__user_id=user_id
+            teampersonadetail__userpersonamap__user=request.user
         ).distinct()
 
         serializer = TeamSerializer(teams, many=True)
@@ -109,15 +159,15 @@ def dashboard_api_view_print_db_queries(request, user_id):
         pprint(connection.queries)
 
         return response
-    
+
     except Exception as e:
         return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 @api_view(['GET'])
-def dashboard_api_view_inefficient(request, user_id):
+def dashboard_api_view_inefficient(request):
     try:
         # Step 1: Find persona IDs for the user
-        persona_ids = UserPersonaMap.objects.filter(user_id=user_id).values_list('persona_id', flat=True)
+        persona_ids = UserPersonaMap.objects.filter(user=request.user).values_list('persona_id', flat=True)
 
         # Step 2: Find team IDs from personas
         team_ids = TeamPersonaDetail.objects.filter(id__in=persona_ids).values_list('team_id', flat=True).distinct()
@@ -130,12 +180,13 @@ def dashboard_api_view_inefficient(request, user_id):
 
         # Step 5: Return API response
         return Response({"teams": serializer.data}, status=status.HTTP_200_OK)
-    
+
     except Exception as e:
         return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 # Using Django REST Framework
 @api_view(['GET'])
+@permission_classes([AllowAny])
 def my_api_view(request):
     data = {'message': 'Hello from DRF!', 'status': 'success'}
     return Response(data, status=status.HTTP_200_OK)
